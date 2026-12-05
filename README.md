@@ -46,7 +46,10 @@ The interface text is in Spanish (Argentina).
 
 `cards.json` holds sets of real, printed bingo cards. The cards are transcribed from photos, not read on the device. A set is useful only to people who play with the same printed cards. When the file has no sets, the **Cartones** picker and the card results stay hidden.
 
-The file has one set today: **Chino**, 24 cards from 1 to 90, printed in three colors (violeta, naranja, azul). Its cards are irregular: rows have 3 to 7 numbers, and card 16 naranja has 45 twice. The file keeps them exactly as printed.
+The file has two sets today:
+
+- **Chino**: 24 cards from 1 to 90, printed in three colors (violeta, naranja, azul). Its cards are irregular: rows have 3 to 7 numbers, and card 16 naranja has 45 twice. The file keeps them exactly as printed.
+- **Pau**: 72 cards from 1 to 90, numbered 1 to 72 and printed in six colors of 12 cards each (azul, celeste, rosa, violeta, amarillo, verde). Every card has 3 rows of 5 numbers. Each group of 6 cards in a row (1–6, 7–12, …) has every number from 1 to 90 once, except cards 43–48: they have 85 twice and no 84.
 
 ```json
 {
