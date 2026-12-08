@@ -255,6 +255,17 @@ select:disabled {
   text-align: center;
 }
 
+.card-news.super {
+  font-size: 1.5rem;
+  animation: super-pulse 0.7s ease-in-out 4;
+}
+
+@keyframes super-pulse {
+  50% {
+    transform: scale(1.08);
+  }
+}
+
 .status {
   margin: 0;
   min-height: 1.4em;
@@ -536,7 +547,8 @@ select:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ball.rolling {
+  .ball.rolling,
+  .card-news.super {
     animation: none;
   }
 

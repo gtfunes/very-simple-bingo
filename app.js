@@ -8,6 +8,9 @@ const AUTO_PACES = {
   normal: { label: 'Normal', pauseMs: 1200 },
   rapido: { label: 'Rápido', pauseMs: 600 },
 };
+// «Súper bingo»: a bingo with this many balls out, or fewer, gets a bigger callout. 0 turns it off.
+const SUPER_BINGO_LIMITS = [40, 50, 60];
+const SUPER_VIBRATION = [40, 80, 160, 80, 160, 80, 400];
 const HISTORY_SIZE = 5;
 const VOICE_TIMEOUT_MS = 2500;
 const VOICE_LANGS = ['es-ar', 'es-419', 'es-mx', 'es-us', 'es-es'];
@@ -173,6 +176,9 @@ const els = {
   cardsLine: document.getElementById('cards-line'),
   cardSetField: document.getElementById('card-set-field'),
   cardSet: document.getElementById('card-set'),
+  linesField: document.getElementById('lines-field'),
+  lines: document.getElementById('lines'),
+  superBingo: document.getElementById('super-bingo'),
 };
 
 const speech = 'speechSynthesis' in window ? window.speechSynthesis : null;
@@ -198,6 +204,10 @@ let cells = [];
 let cardSets = [];
 // "¡Línea! Cartón 12", for the ball on screen only: Repetir and tab sync never announce it again.
 let cardNews = '';
+// The news on screen is a súper bingo, so it gets the bigger style.
+let superWin = false;
+// Bumped when a draw cuts the audio, so a fanfare that waits for its callout to end never plays late.
+let audioRun = 0;
 // Analytics: one "game_end" per game, so a card bingo and then the host's «¡Bingo!» count once.
 let gameEndTracked = false;
 
@@ -217,6 +227,8 @@ function readSaved() {
         pace: Object.hasOwn(AUTO_PACES, saved.pace) ? saved.pace : 'normal',
         sayings: Boolean(saved.sayings),
         cardSet: typeof saved.cardSet === 'string' ? saved.cardSet : '',
+        lineCalls: saved.lineCalls === 'all' ? 'all' : 'first',
+        superBingo: SUPER_BINGO_LIMITS.includes(saved.superBingo) ? saved.superBingo : 0,
       };
     }
   } catch {
@@ -236,6 +248,8 @@ function load() {
       pace: 'normal',
       sayings: false,
       cardSet: '',
+      lineCalls: 'first',
+      superBingo: 0,
     }
   );
 }
@@ -455,10 +469,15 @@ function previewVoice() {
 }
 
 // Resolves when the callout is over (at once when the voice is off).
-// `news` holds the cards that just got a line or bingo with this ball.
-function announce(n, news = { lines: [], bingos: [] }) {
+// `news` holds the cards that just got a line or bingo with this ball, and whether it is a súper bingo.
+function announce(n, news = { lines: [], bingos: [], isSuper: false }) {
   const said = [];
-  if (news.bingos.length) said.push(`¡Bingo en ${cardsWord(news.bingos, 'el cartón', 'los cartones')}!`);
+  if (news.bingos.length) {
+    const cards = cardsWord(news.bingos, 'el cartón', 'los cartones');
+    // Said twice, the second time with the cards: speech has no other way to stress it.
+    if (news.isSuper) said.push('¡Súper bingo!', `¡Súper bingo en ${cards}, con solo ${state.drawn.length} bolillas!`);
+    else said.push(`¡Bingo en ${cards}!`);
+  }
   if (news.lines.length) said.push(`¡Línea en ${cardsWord(news.lines, 'el cartón', 'los cartones')}!`);
   if (speech && !state.muted) return speak([...callout(n), ...said]);
   // Screen readers only, when the voice is off. Clear first so "Repetir" re-announces the same text.
@@ -585,7 +604,7 @@ function canPlaySound() {
   return audio?.state === 'running' && !state.muted;
 }
 
-function tone(type, freq, start, length, volume, endFreq = freq) {
+function tone(type, freq, start, length, volume, endFreq = freq, output = audio.destination) {
   const osc = audio.createOscillator();
   const gain = audio.createGain();
   osc.type = type;
@@ -594,7 +613,7 @@ function tone(type, freq, start, length, volume, endFreq = freq) {
   gain.gain.setValueAtTime(0.0001, start);
   gain.gain.exponentialRampToValueAtTime(volume, start + 0.01);
   gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
-  osc.connect(gain).connect(audio.destination);
+  osc.connect(gain).connect(output);
   osc.start(start);
   osc.stop(start + length + 0.02);
 }
@@ -605,21 +624,55 @@ function knock() {
   tone('triangle', 400 + Math.random() * 500, audio.currentTime, 0.06, 0.18, 110);
 }
 
-// Note frequencies (Hz): C5 E5 G5, then up to C6 for a bingo.
+// Note frequencies (Hz): C5 E5 G5, then up to C6 for a bingo, and on up to C7 for a súper bingo.
 const FANFARES = {
   line: [523.25, 659.25, 783.99],
   bingo: [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5],
+  super: [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 1318.51, 1567.98, 2093, 1567.98, 2093],
 };
+// The fanfare that is playing goes through its own gain node, so a new draw can cut it.
+let fanfareOutput = null;
 
 function fanfare(kind) {
   if (!canPlaySound()) return;
+  stopFanfare();
+  const output = audio.createGain();
+  output.connect(audio.destination);
+  fanfareOutput = output;
   const notes = FANFARES[kind];
   const step = 0.13;
   const start = audio.currentTime + 0.02;
   notes.forEach((freq, i) => {
     const length = i === notes.length - 1 ? 0.55 : step * 0.9;
-    tone('square', freq, start + i * step, length, 0.1);
+    tone('square', freq, start + i * step, length, 0.1, freq, output);
   });
+}
+
+// A short fade, not a hard cut, so the speaker does not click.
+function stopFanfare() {
+  if (!fanfareOutput) return;
+  fanfareOutput.gain.setTargetAtTime(0, audio.currentTime, 0.015);
+  fanfareOutput = null;
+}
+
+// The fanfare comes after the voice has said who won, unless a new draw cut that callout.
+function fanfareAfter(done, kind) {
+  const run = audioRun;
+  Promise.resolve(done).then(() => {
+    if (run === audioRun) fanfare(kind);
+  });
+}
+
+// A new draw cuts everything that still sounds: the callout, its queued parts and the fanfare.
+// An idle voice gets no cancel(): some engines drop the speak() that comes right after one.
+function stopAudio() {
+  audioRun += 1;
+  stopFanfare();
+  if (finishSpeech || speech?.speaking || speech?.pending) stopSpeech();
+}
+
+function isSuperBingo() {
+  return state.drawn.length <= state.superBingo;
 }
 
 // --- Game ------------------------------------------------------------------
@@ -645,7 +698,10 @@ async function draw() {
   const pool = remaining();
   if (rolling || pool.length === 0) return;
 
-  primeSpeech();
+  // Checked before the cut: a voice that is speaking is already unlocked, so it needs no silent unlock.
+  const speaking = speech?.speaking || speech?.pending;
+  stopAudio();
+  if (!speaking) primeSpeech();
   keepAwake();
   const n = pool[randomIndex(pool.length)];
 
@@ -660,12 +716,18 @@ async function draw() {
   save();
   if (state.drawn.length === 1) window.track?.('game_start', { balls: state.max, card_set: state.cardSet || 'none' });
   const after = cardResults(new Set(state.drawn));
+  // With «Líneas» on "Solo la primera", a line is news only until some card has one. Worked out from
+  // the balls, not saved, so it holds after a reload, in another tab and after «Deshacer».
+  const lineTaken = before.lines.length + before.bingos.length > 0;
+  const bingos = after.bingos.filter((card) => !before.bingos.includes(card));
   const news = {
-    lines: after.lines.filter((card) => !before.lines.includes(card)),
-    bingos: after.bingos.filter((card) => !before.bingos.includes(card)),
+    lines: state.lineCalls === 'first' && lineTaken ? [] : after.lines.filter((card) => !before.lines.includes(card)),
+    bingos,
+    isSuper: bingos.length > 0 && isSuperBingo(),
   };
+  superWin = news.isSuper;
   cardNews = [
-    news.bingos.length ? `¡Bingo! ${cardsWord(news.bingos, 'Cartón', 'Cartones')}` : '',
+    news.bingos.length ? `${news.isSuper ? '¡Súper bingo!' : '¡Bingo!'} ${cardsWord(news.bingos, 'Cartón', 'Cartones')}` : '',
     news.lines.length ? `¡Línea! ${cardsWord(news.lines, 'Cartón', 'Cartones')}` : '',
   ]
     .filter(Boolean)
@@ -680,10 +742,11 @@ async function draw() {
       easing: 'ease-out',
     });
   }
-  navigator.vibrate?.(cardNews ? [40, 80, 160] : 40);
+  if (news.isSuper) navigator.vibrate?.(SUPER_VIBRATION);
+  else navigator.vibrate?.(cardNews ? [40, 80, 160] : 40);
   const done = announce(n, news);
-  // The fanfare comes after the voice has said who won.
-  if (cardNews) Promise.resolve(done).then(() => fanfare(news.bingos.length ? 'bingo' : 'line'));
+  if (news.isSuper) fanfareAfter(done, 'super');
+  else if (cardNews) fanfareAfter(done, news.bingos.length ? 'bingo' : 'line');
   return done;
 }
 
@@ -711,12 +774,16 @@ function claim(kind) {
   if (rolling) return;
   stopAuto();
   if (kind === 'bingo') trackGameEnd('claim');
-  const word = kind === 'bingo' ? '¡Bingo!' : '¡Línea!';
+  superWin = kind === 'bingo' && isSuperBingo();
+  const word = { line: '¡Línea!', bingo: superWin ? '¡Súper bingo!' : '¡Bingo!' }[kind];
   cardNews = `${word} A revisar el cartón`;
   render();
-  navigator.vibrate?.([40, 80, 160]);
-  const done = speech && !state.muted ? speak(`${word} A revisar el cartón.`) : Promise.resolve();
-  done.then(() => fanfare(kind));
+  navigator.vibrate?.(superWin ? SUPER_VIBRATION : [40, 80, 160]);
+  const said = superWin
+    ? [word, `¡Súper bingo con solo ${state.drawn.length} bolillas! A revisar el cartón.`]
+    : `${word} A revisar el cartón.`;
+  const done = speech && !state.muted ? speak(said) : Promise.resolve();
+  fanfareAfter(done, superWin ? 'super' : kind);
 }
 
 function newGame(max = state.max) {
@@ -841,9 +908,14 @@ function render() {
   const news = rolling ? '' : cardNews;
   els.cardNews.textContent = news;
   els.cardNews.hidden = !news;
+  els.cardNews.classList.toggle('super', Boolean(news) && superWin);
   els.cardSetField.hidden = cardSets.length === 0;
   els.cardSet.value = set ? set.id : '';
   els.cards.hidden = !set;
+  // «Líneas» only changes what the app says about the cards of a set.
+  els.linesField.hidden = !set;
+  els.lines.value = state.lineCalls;
+  els.superBingo.value = String(state.superBingo);
   if (set) {
     const { lines, bingos } = cardResults(drawnSet);
     const chips = (cards) =>
@@ -949,6 +1021,16 @@ els.cardSet.addEventListener('change', () => {
   render();
 });
 
+els.lines.addEventListener('change', () => {
+  state.lineCalls = els.lines.value;
+  save();
+});
+
+els.superBingo.addEventListener('change', () => {
+  state.superBingo = Number(els.superBingo.value);
+  save();
+});
+
 els.undo.addEventListener('click', undoLast);
 els.claimLine.addEventListener('click', () => claim('line'));
 els.claimBingo.addEventListener('click', () => claim('bingo'));
@@ -1005,6 +1087,10 @@ new ResizeObserver(() => {
 
 els.style.append(...Object.entries(VOICE_STYLES).map(([key, { label }]) => new Option(label, key)));
 els.pace.append(...Object.entries(AUTO_PACES).map(([key, { label }]) => new Option(label, key)));
+els.superBingo.append(
+  new Option('No', '0'),
+  ...SUPER_BINGO_LIMITS.map((limit) => new Option(`Hasta la bolilla ${limit}`, limit)),
+);
 
 function onVoicesChanged() {
   pickVoice();
