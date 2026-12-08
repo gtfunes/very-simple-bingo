@@ -10,7 +10,8 @@ It is made for phones first. No build step and no dependencies: plain HTML, CSS 
 - Draws balls from 1–90 (default) or 1–75, with no repeats.
 - **↩ Deshacer** puts the last ball back in the drum after a mis-tap. It asks first.
 - **¡Línea!** and **¡Bingo!**: when a player shouts, tap one. Auto mode pauses, the voice says it and a fanfare plays, so the host can check the card against the board.
-- A new draw cuts the audio at once: the callout that is being said, its queued parts and the fanfare. A fanfare that waits for a cut callout never plays.
+- A new draw cuts the audio at once: the callout that is being said, its queued parts and the fanfare. A fanfare that waits for a cut callout never plays. **Deshacer**, **Nuevo juego**, **Voz** off and a screen lock cut the audio in the same way.
+- **Repetir** says the last number again. When that ball gave a card a line or a bingo, and its banner is still on screen, it says the win again too, without the fanfare.
 - **Súper bingo** (off by default): pick a ball limit of 40, 50 or 60 (`SUPER_BINGO_LIMITS` in `app.js`). A bingo with that many balls out, or fewer, is an achievement: the voice says "¡Súper bingo!" twice with the ball count, the screen shows it bigger, and a longer fanfare plays. It works for the cards of a set and for a tap on **¡Bingo!**.
 - Sound effects: a knock for each number during the roll, and a fanfare for a line, a bingo or a súper bingo. They are made in the browser with Web Audio (no audio files) and follow **Voz** on/off.
 - Auto mode (**▶ Auto**): draws a ball after each callout ends, until you tap **Pausar**. **Ritmo** sets the pause before the next ball: Tranqui (2 s), Normal (1.2 s) or Rápido (0.6 s), in `AUTO_PACES` in `app.js`. Auto mode pauses when the screen locks, when the voice does not start, when a card wins and when all balls are out.
@@ -35,6 +36,7 @@ The interface text is in Spanish (Argentina).
 | `index.html`           | Page markup and meta tags.                                              |
 | `styles.css`           | All styles. Phone layout first, two columns from 900 px wide.           |
 | `app.js`               | Game logic, voice, wake lock, tab sync and service worker registration. |
+| `rules.js`             | The rules for a line, a bingo and a súper bingo. Node tests them.       |
 | `analytics.js`         | Google Analytics: off until `GA_MEASUREMENT_ID` is set.                 |
 | `sw.js`                | Service worker: network first, with the cache as the offline fallback.  |
 | `manifest.webmanifest` | Home Screen app name, colors and icons.                                 |
@@ -42,7 +44,7 @@ The interface text is in Spanish (Argentina).
 | `icons/`               | `icon.svg` (source and favicon) and the PNG sizes made from it.         |
 | `.nojekyll`            | Tells GitHub Pages to serve the files as they are, without Jekyll.      |
 | `CNAME`                | The custom domain of the GitHub Pages site (`bingo.gtfunes.com`).       |
-| `.github/`             | `check.mjs` and the GitHub Action that runs it on each push (see [Deploy](#deploy)). |
+| `.github/`             | `check.mjs`, `rules.test.mjs` and the GitHub Action that runs them on each push (see [Deploy](#deploy)). |
 
 ## Card sets
 
@@ -104,7 +106,7 @@ The setup, done once:
 
 - Pages serves every tracked file, so `README.md` and `LICENSE` also get public URLs. There is nothing secret in the repository.
 - Pages caches each file for 10 minutes (`max-age=600`), so a phone can show the old version for up to 10 minutes after a deploy.
-- Each push to `main` also runs a check (`.github/workflows/check.yml`): the scripts parse, the JSON files are valid, nothing inline would be blocked by the CSP, and every file that `index.html` and the `ASSETS` list in `sw.js` name exists. A failed check does not stop the deploy, but GitHub emails you. Run it locally with `node .github/check.mjs`.
+- Each push to `main` also runs a check (`.github/workflows/check.yml`): the scripts parse, the JSON files are valid, nothing inline would be blocked by the CSP, and every file that `index.html` and the `ASSETS` list in `sw.js` name exists. It also runs the tests for the rules in `rules.js` (a line, a bingo, the first line and a súper bingo). A failed check does not stop the deploy, but GitHub emails you. Run both locally with `node .github/check.mjs` and `node --test .github/rules.test.mjs`.
 - `https://gtfunes.github.io/very-simple-bingo/` redirects to the custom domain.
 - Saved games and Home Screen installs belong to one address. After a move to a new domain, players must add the app to the Home Screen again.
 
