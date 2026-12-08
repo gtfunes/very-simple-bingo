@@ -202,11 +202,13 @@ let wakeLock = null;
 let wakeLockPending = false;
 let cells = [];
 let cardSets = [];
-// "¡Línea! Cartón 12", for the ball on screen only: Repetir and tab sync never announce it again.
+// "¡Línea! Cartón 12": the banner for the ball on screen. Tab sync never announces it.
 let cardNews = '';
 // The news on screen is a súper bingo, so it gets the bigger style.
 let superWin = false;
-// Bumped when a draw cuts the audio, so a fanfare that waits for its callout to end never plays late.
+// What the ball on screen won, with that ball, so «Repetir» can say it again while its banner is up.
+let winNews = null;
+// Bumped when the audio is cut, so a fanfare that waits for its callout to end never plays late.
 let audioRun = 0;
 // Analytics: one "game_end" per game, so a card bingo and then the host's «¡Bingo!» count once.
 let gameEndTracked = false;
@@ -545,16 +547,10 @@ function selectedSet() {
   return cardSets.find((set) => set.id === state.cardSet) ?? null;
 }
 
-// Cards with every number out (bingos), and with at least one full row but not all (lines).
-function cardResults(drawnSet) {
-  const lines = [];
-  const bingos = [];
-  selectedSet()?.cards.forEach((card) => {
-    const fullRows = card.rows.filter((row) => row.every((n) => drawnSet.has(n))).length;
-    if (fullRows === card.rows.length) bingos.push(card);
-    else if (fullRows > 0) lines.push(card);
-  });
-  return { lines, bingos };
+function clearCardNews() {
+  cardNews = '';
+  superWin = false;
+  winNews = null;
 }
 
 function listOf(items) {
@@ -655,7 +651,7 @@ function stopFanfare() {
   fanfareOutput = null;
 }
 
-// The fanfare comes after the voice has said who won, unless a new draw cut that callout.
+// The fanfare comes after the voice has said who won, unless that callout was cut.
 function fanfareAfter(done, kind) {
   const run = audioRun;
   Promise.resolve(done).then(() => {
@@ -663,16 +659,17 @@ function fanfareAfter(done, kind) {
   });
 }
 
-// A new draw cuts everything that still sounds: the callout, its queued parts and the fanfare.
-// An idle voice gets no cancel(): some engines drop the speak() that comes right after one.
-function stopAudio() {
+// Cuts the fanfare: the one that sounds, and the one that waits for its callout to end.
+// Before new speech this is the whole cut, because speak() replaces what is being said by itself.
+function cutFanfare() {
   audioRun += 1;
   stopFanfare();
-  if (finishSpeech || speech?.speaking || speech?.pending) stopSpeech();
 }
 
-function isSuperBingo() {
-  return state.drawn.length <= state.superBingo;
+// Cuts everything that sounds: the callout, its queued parts and the fanfare.
+function stopAudio() {
+  cutFanfare();
+  stopSpeech();
 }
 
 // --- Game ------------------------------------------------------------------
@@ -698,33 +695,26 @@ async function draw() {
   const pool = remaining();
   if (rolling || pool.length === 0) return;
 
-  // Checked before the cut: a voice that is speaking is already unlocked, so it needs no silent unlock.
+  // A new draw cuts everything that still sounds. An idle voice gets no cancel(): some engines drop the
+  // speak() that comes right after one, and the silent unlock is such a speak(). A voice that is
+  // speaking is already unlocked, so it needs no unlock.
   const speaking = speech?.speaking || speech?.pending;
-  stopAudio();
+  if (speaking || finishSpeech) stopAudio();
+  else cutFanfare();
   if (!speaking) primeSpeech();
   keepAwake();
   const n = pool[randomIndex(pool.length)];
 
   rolling = true;
-  cardNews = '';
+  clearCardNews();
   render();
   await roll(pool);
   rolling = false;
 
-  const before = cardResults(new Set(state.drawn));
   state.drawn.push(n);
   save();
   if (state.drawn.length === 1) window.track?.('game_start', { balls: state.max, card_set: state.cardSet || 'none' });
-  const after = cardResults(new Set(state.drawn));
-  // With «Líneas» on "Solo la primera", a line is news only until some card has one. Worked out from
-  // the balls, not saved, so it holds after a reload, in another tab and after «Deshacer».
-  const lineTaken = before.lines.length + before.bingos.length > 0;
-  const bingos = after.bingos.filter((card) => !before.bingos.includes(card));
-  const news = {
-    lines: state.lineCalls === 'first' && lineTaken ? [] : after.lines.filter((card) => !before.lines.includes(card)),
-    bingos,
-    isSuper: bingos.length > 0 && isSuperBingo(),
-  };
+  const news = ballNews(selectedSet()?.cards ?? [], state.drawn, state);
   superWin = news.isSuper;
   cardNews = [
     news.bingos.length ? `${news.isSuper ? '¡Súper bingo!' : '¡Bingo!'} ${cardsWord(news.bingos, 'Cartón', 'Cartones')}` : '',
@@ -732,6 +722,7 @@ async function draw() {
   ]
     .filter(Boolean)
     .join(' · ');
+  winNews = cardNews ? { ball: n, ...news } : null;
   // Someone won something: stop auto mode, so the host can check the card.
   if (cardNews) stopAuto();
   if (news.bingos.length) trackGameEnd('card');
@@ -756,9 +747,9 @@ function undoLast() {
   if (last === undefined || rolling) return;
   if (!window.confirm(`¿Deshacer el ${last}? La bolilla vuelve al bolillero.`)) return;
   stopAuto();
-  stopSpeech();
+  stopAudio();
   state.drawn.pop();
-  cardNews = '';
+  clearCardNews();
   save();
   render();
 }
@@ -773,8 +764,11 @@ function trackGameEnd(source) {
 function claim(kind) {
   if (rolling) return;
   stopAuto();
+  // The fanfare of a win that is still being said must not play when this speech replaces it.
+  cutFanfare();
   if (kind === 'bingo') trackGameEnd('claim');
-  superWin = kind === 'bingo' && isSuperBingo();
+  winNews = null;
+  superWin = kind === 'bingo' && isSuperBingo(state.drawn.length, state.superBingo);
   const word = { line: '¡Línea!', bingo: superWin ? '¡Súper bingo!' : '¡Bingo!' }[kind];
   cardNews = `${word} A revisar el cartón`;
   render();
@@ -788,9 +782,9 @@ function claim(kind) {
 
 function newGame(max = state.max) {
   stopAuto();
-  stopSpeech();
+  stopAudio();
   voiceProblem = false;
-  cardNews = '';
+  clearCardNews();
   gameEndTracked = false;
   state = { ...state, max, drawn: [] };
   save();
@@ -917,7 +911,7 @@ function render() {
   els.lines.value = state.lineCalls;
   els.superBingo.value = String(state.superBingo);
   if (set) {
-    const { lines, bingos } = cardResults(drawnSet);
+    const { lines, bingos } = cardResults(set.cards, drawnSet);
     const chips = (cards) =>
       cards.map((card) => {
         const li = document.createElement('li');
@@ -966,12 +960,16 @@ els.auto.addEventListener('click', () => {
 
 els.repeat.addEventListener('click', () => {
   const last = state.drawn.at(-1);
-  if (last !== undefined) announce(last);
+  if (last === undefined) return;
+  // No fanfare over the repeat: not the one that sounds, and not the one of the callout it replaces.
+  cutFanfare();
+  // The win is said again only for the ball that won it: another tab may have drawn a ball since.
+  announce(last, winNews?.ball === last ? winNews : undefined);
 });
 
 els.mute.addEventListener('click', () => {
   state.muted = !state.muted;
-  if (state.muted) stopSpeech();
+  if (state.muted) stopAudio();
   voiceProblem = false;
   save();
   render();
@@ -1016,7 +1014,7 @@ els.cardSet.addEventListener('change', () => {
     return;
   }
   state.cardSet = els.cardSet.value;
-  cardNews = '';
+  clearCardNews();
   save();
   render();
 });
@@ -1068,7 +1066,7 @@ document.addEventListener('visibilitychange', () => {
     // Pause auto mode, so balls never come out while the phone is locked,
     // and don't let a half-spoken number play late when the host comes back.
     stopAuto();
-    stopSpeech();
+    stopAudio();
     render();
     return;
   }

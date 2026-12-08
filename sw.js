@@ -8,6 +8,7 @@ const ASSETS = [
   'index.html',
   'styles.css',
   'analytics.js',
+  'rules.js',
   'app.js',
   'manifest.webmanifest',
   'cards.json',
