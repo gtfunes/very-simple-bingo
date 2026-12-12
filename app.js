@@ -167,6 +167,7 @@ const els = {
   pace: document.getElementById('pace'),
   sayings: document.getElementById('sayings'),
   cardNews: document.getElementById('card-news'),
+  cardReview: document.getElementById('card-review'),
   cards: document.getElementById('cards'),
   cardsSetName: document.getElementById('cards-set-name'),
   cardsEmpty: document.getElementById('cards-empty'),
@@ -229,6 +230,11 @@ function readSaved() {
         pace: Object.hasOwn(AUTO_PACES, saved.pace) ? saved.pace : 'normal',
         sayings: Boolean(saved.sayings),
         cardSet: typeof saved.cardSet === 'string' ? saved.cardSet : '',
+        reviews: Array.isArray(saved.reviews) ? saved.reviews.filter((review) =>
+          review && ['lines', 'bingos'].includes(review.kind) &&
+          Number.isInteger(review.draw) && review.draw > 0 && review.draw <= drawn.length &&
+          typeof review.held === 'boolean'
+        ) : [],
         lineCalls: saved.lineCalls === 'all' ? 'all' : 'first',
         superBingo: SUPER_BINGO_LIMITS.includes(saved.superBingo) ? saved.superBingo : 0,
       };
@@ -250,6 +256,7 @@ function load() {
       pace: 'normal',
       sayings: false,
       cardSet: '',
+      reviews: [],
       lineCalls: 'first',
       superBingo: 0,
     }
@@ -269,7 +276,9 @@ function syncFromStorage() {
   const saved = readSaved();
   if (!saved || rolling) return;
   const maxChanged = saved.max !== state.max;
+  if (saved.cardSet !== state.cardSet || saved.drawn.join() !== state.drawn.join()) clearCardNews();
   state = saved;
+  if (Object.keys(cardReview()).length) stopAuto();
   if (maxChanged) buildBoard();
   if (speech) pickVoice();
   render();
@@ -470,17 +479,24 @@ function previewVoice() {
   speak('¡Hola! Así canto los números.');
 }
 
+function cardReviewPrompt(kind, cards) {
+  const prize = kind === 'lines' ? 'línea' : 'bingo';
+  const question = cards.length === 1 ? 'ese cartón' : 'alguno de esos cartones';
+  return `Posible ${prize} en ${cardsWord(cards, 'el cartón', 'los cartones')}. ¿Alguien tiene ${question}?`;
+}
+
 // Resolves when the callout is over (at once when the voice is off).
-// `news` holds the cards that just got a line or bingo with this ball, and whether it is a súper bingo.
-function announce(n, news = { lines: [], bingos: [], isSuper: false }) {
+function announce(n, news = { lines: [] }) {
   const said = [];
-  if (news.bingos.length) {
-    const cards = cardsWord(news.bingos, 'el cartón', 'los cartones');
-    // Said twice, the second time with the cards: speech has no other way to stress it.
-    if (news.isSuper) said.push('¡Súper bingo!', `¡Súper bingo en ${cards}, con solo ${state.drawn.length} bolillas!`);
-    else said.push(`¡Bingo en ${cards}!`);
+  for (const [kind, cards] of Object.entries(news.review ?? {})) {
+    said.push(cardReviewPrompt(kind, cards));
   }
-  if (news.lines.length) said.push(`¡Línea en ${cardsWord(news.lines, 'el cartón', 'los cartones')}!`);
+  if (news.bingoConfirmed) {
+    if (news.isSuper) said.push('¡Súper bingo!', `¡Súper bingo confirmado con solo ${state.drawn.length} bolillas!`);
+    else said.push('¡Bingo confirmado!');
+  }
+  if (news.lineConfirmed) said.push('¡Línea confirmada!');
+  else if (news.lines.length) said.push(`¡Línea en ${cardsWord(news.lines, 'el cartón', 'los cartones')}!`);
   if (speech && !state.muted) return speak([...callout(n), ...said]);
   // Screen readers only, when the voice is off. Clear first so "Repetir" re-announces the same text.
   els.announce.textContent = '';
@@ -545,6 +561,49 @@ async function loadCardSets() {
 
 function selectedSet() {
   return cardSets.find((set) => set.id === state.cardSet) ?? null;
+}
+
+function cardReview(news) {
+  const review = {};
+  if (rolling || state.drawn.length === 0) return review;
+  news ??= ballNews(selectedSet()?.cards ?? [], state.drawn, state);
+  for (const kind of ['lines', 'bingos']) {
+    if (kind === 'lines' && state.lineCalls !== 'first') continue;
+    if (news[kind].length && !state.reviews.some((entry) => entry.kind === kind && entry.draw === state.drawn.length)) {
+      review[kind] = news[kind];
+    }
+  }
+  return review;
+}
+
+function resolveCardReview(kind, held) {
+  const cards = cardReview()[kind];
+  if (!cards) return;
+  state.reviews.push({ kind, held, draw: state.drawn.length });
+  save();
+  if (held) {
+    cutFanfare();
+    const bingo = kind === 'bingos';
+    superWin = bingo && isSuperBingo(state.drawn.length, state.superBingo);
+    if (bingo) trackGameEnd('card');
+    winNews = {
+      ball: state.drawn.at(-1),
+      lines: [],
+      ...winNews,
+      [bingo ? 'bingoConfirmed' : 'lineConfirmed']: true,
+      isSuper: superWin || winNews?.isSuper,
+    };
+    const prize = bingo ? (superWin ? '¡Súper bingo!' : '¡Bingo!') : '¡Línea!';
+    cardNews = `${prize} ${bingo ? 'Confirmado' : 'Confirmada'}`;
+    const said = superWin
+      ? [prize, `¡Súper bingo confirmado con solo ${state.drawn.length} bolillas!`]
+      : cardNews;
+    const done = speech && !state.muted ? speak(said) : Promise.resolve();
+    fanfareAfter(done, superWin ? 'super' : bingo ? 'bingo' : 'line');
+    navigator.vibrate?.(superWin ? SUPER_VIBRATION : [40, 80, 160]);
+  }
+  render();
+  (els.cardReview.querySelector('button') ?? (els.draw.disabled ? els.reset : els.draw)).focus();
 }
 
 function clearCardNews() {
@@ -693,7 +752,7 @@ function roll(pool) {
 
 async function draw() {
   const pool = remaining();
-  if (rolling || pool.length === 0) return;
+  if (rolling || pool.length === 0 || Object.keys(cardReview()).length) return;
 
   // A new draw cuts everything that still sounds. An idle voice gets no cancel(): some engines drop the
   // speak() that comes right after one, and the silent unlock is such a speak(). A voice that is
@@ -714,18 +773,15 @@ async function draw() {
   state.drawn.push(n);
   save();
   if (state.drawn.length === 1) window.track?.('game_start', { balls: state.max, card_set: state.cardSet || 'none' });
-  const news = ballNews(selectedSet()?.cards ?? [], state.drawn, state);
-  superWin = news.isSuper;
-  cardNews = [
-    news.bingos.length ? `${news.isSuper ? '¡Súper bingo!' : '¡Bingo!'} ${cardsWord(news.bingos, 'Cartón', 'Cartones')}` : '',
-    news.lines.length ? `¡Línea! ${cardsWord(news.lines, 'Cartón', 'Cartones')}` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  winNews = cardNews ? { ball: n, ...news } : null;
-  // Someone won something: stop auto mode, so the host can check the card.
-  if (cardNews) stopAuto();
-  if (news.bingos.length) trackGameEnd('card');
+  const results = ballNews(selectedSet()?.cards ?? [], state.drawn, state);
+  const review = cardReview(results);
+  const lines = review.lines ? [] : results.lines;
+  const news = { lines, review };
+  if (lines.length) {
+    cardNews = `¡Línea! ${cardsWord(lines, 'Cartón', 'Cartones')}`;
+    winNews = { ball: n, lines };
+  }
+  if (cardNews || Object.keys(review).length) stopAuto();
   render();
   if (!reducedMotion.matches) {
     els.ball.animate([{ transform: 'scale(1.12)' }, { transform: 'scale(1)' }], {
@@ -733,11 +789,9 @@ async function draw() {
       easing: 'ease-out',
     });
   }
-  if (news.isSuper) navigator.vibrate?.(SUPER_VIBRATION);
-  else navigator.vibrate?.(cardNews ? [40, 80, 160] : 40);
+  navigator.vibrate?.(cardNews ? [40, 80, 160] : 40);
   const done = announce(n, news);
-  if (news.isSuper) fanfareAfter(done, 'super');
-  else if (cardNews) fanfareAfter(done, news.bingos.length ? 'bingo' : 'line');
+  if (cardNews) fanfareAfter(done, 'line');
   return done;
 }
 
@@ -749,6 +803,7 @@ function undoLast() {
   stopAuto();
   stopAudio();
   state.drawn.pop();
+  state.reviews = state.reviews.filter((entry) => entry.draw <= state.drawn.length);
   clearCardNews();
   save();
   render();
@@ -786,7 +841,7 @@ function newGame(max = state.max) {
   voiceProblem = false;
   clearCardNews();
   gameEndTracked = false;
-  state = { ...state, max, drawn: [] };
+  state = { ...state, max, drawn: [], reviews: [] };
   save();
   buildBoard();
   render();
@@ -853,6 +908,8 @@ function render() {
   const last = drawn.at(-1);
   const left = max - drawn.length;
   const drawnSet = new Set(drawn);
+  const review = Object.entries(cardReview());
+  const awaitingReview = review.length > 0;
 
   if (!rolling) {
     els.current.textContent = last ?? '–';
@@ -868,16 +925,16 @@ function render() {
   // aria-disabled (not disabled) during the roll, so the button keeps keyboard and screen-reader focus.
   // In auto mode it is the pause button, so it stays live during the roll too.
   els.draw.textContent = auto ? 'Pausar' : 'Sacar bolilla';
-  els.draw.disabled = left === 0 && !auto;
+  els.draw.disabled = awaitingReview || (left === 0 && !auto);
   els.draw.setAttribute('aria-disabled', String(rolling && !auto));
-  els.auto.disabled = left === 0;
+  els.auto.disabled = awaitingReview || left === 0;
   els.auto.setAttribute('aria-pressed', String(auto));
   els.auto.textContent = auto ? '⏸ Auto' : '▶ Auto';
   els.repeat.disabled = rolling || last === undefined || muted || !speech;
   els.tools.hidden = last === undefined;
   els.undo.disabled = rolling;
-  els.claimLine.disabled = rolling;
-  els.claimBingo.disabled = rolling;
+  els.claimLine.disabled = rolling || awaitingReview;
+  els.claimBingo.disabled = rolling || awaitingReview;
   els.reset.disabled = rolling;
   // A picked card set fixes the ball range.
   els.max.disabled = rolling || Boolean(selectedSet()?.max);
@@ -897,6 +954,28 @@ function render() {
   const saying = state.sayings && !rolling && last !== undefined ? sayingFor(last) : '';
   els.saying.textContent = saying;
   els.saying.hidden = !saying;
+
+  els.cardReview.hidden = !awaitingReview;
+  els.cardReview.replaceChildren(...review.map(([kind, cards]) => {
+    const group = document.createElement('div');
+    const prompt = document.createElement('p');
+    prompt.id = `review-${kind}`;
+    prompt.textContent = cardReviewPrompt(kind, cards);
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-labelledby', prompt.id);
+    group.append(prompt);
+    for (const held of [true, false]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = held ? 'Sí, alguien tiene' : 'No, nadie tiene';
+      button.addEventListener('click', () => resolveCardReview(kind, held));
+      group.append(button);
+    }
+    return group;
+  }));
+  els.cardSet.disabled = rolling || awaitingReview;
+  els.lines.disabled = rolling || awaitingReview;
+  els.superBingo.disabled = rolling || awaitingReview;
 
   const set = selectedSet();
   const news = rolling ? '' : cardNews;
@@ -964,7 +1043,11 @@ els.repeat.addEventListener('click', () => {
   // No fanfare over the repeat: not the one that sounds, and not the one of the callout it replaces.
   cutFanfare();
   // The win is said again only for the ball that won it: another tab may have drawn a ball since.
-  announce(last, winNews?.ball === last ? winNews : undefined);
+  announce(last, {
+    lines: [],
+    ...(winNews?.ball === last ? winNews : {}),
+    review: cardReview(),
+  });
 });
 
 els.mute.addEventListener('click', () => {
@@ -1014,6 +1097,7 @@ els.cardSet.addEventListener('change', () => {
     return;
   }
   state.cardSet = els.cardSet.value;
+  state.reviews = [];
   clearCardNews();
   save();
   render();
@@ -1022,6 +1106,7 @@ els.cardSet.addEventListener('change', () => {
 els.lines.addEventListener('change', () => {
   state.lineCalls = els.lines.value;
   save();
+  render();
 });
 
 els.superBingo.addEventListener('change', () => {
