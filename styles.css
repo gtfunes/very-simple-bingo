@@ -255,6 +255,16 @@ select:disabled {
   text-align: center;
 }
 
+.card-review {
+  display: grid;
+  gap: 8px;
+  text-align: center;
+}
+
+.card-review p {
+  margin: 0 0 6px;
+}
+
 .card-news.super {
   font-size: 1.5rem;
   animation: super-pulse 0.7s ease-in-out 4;

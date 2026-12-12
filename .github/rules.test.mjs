@@ -51,15 +51,22 @@ test('two cards that get the first line with the same ball are both news', () =>
   assert.equal(news([1, 2, 21, 22, 3]).lines, 'A,C');
 });
 
-test('a later line is news only with «Todas»', () => {
+test('an unclaimed first line leaves later cards eligible', () => {
   const drawn = [1, 2, 3, 11, 12, 13];
-  assert.equal(news(drawn).lines, '');
-  assert.equal(news(drawn, { lineCalls: 'all' }).lines, 'B');
+  const reviews = [{ kind: 'lines', draw: 3, held: false }];
+  assert.equal(news(drawn, { reviews }).lines, 'B');
 });
 
-test('after «Deshacer» takes the first line back, the next line is news again', () => {
-  // [1, 2, 3] gave card A the line. Without the 3, card B gets the first one.
-  assert.equal(news([1, 2, 11, 12, 13]).lines, 'B');
+test('a confirmed first line stops later first-line calls and preserves all-line calls', () => {
+  const drawn = [1, 2, 3, 11, 12, 13];
+  const reviews = [{ kind: 'lines', draw: 3, held: true }];
+  assert.equal(news(drawn, { reviews }).lines, '');
+  assert.equal(news(drawn, { reviews, lineCalls: 'all' }).lines, 'B');
+});
+
+test('undoing the confirmed line leaves the next card eligible', () => {
+  const drawn = [1, 2, 11, 12, 13];
+  assert.equal(news(drawn).lines, 'B');
 });
 
 test('a second row on a card that has a line is not news', () => {
@@ -72,10 +79,10 @@ test('a bingo is news after the line is taken, also with «Solo la primera»', (
   assert.deepEqual(news(all(A)), { lines: '', bingos: 'A', isSuper: false });
 });
 
-test('a bingo on another card counts as the line taken', () => {
-  const drawn = [...all(A), 11, 12, 13];
-  assert.equal(news(drawn).lines, '');
-  assert.equal(news(drawn, { lineCalls: 'all' }).lines, 'B');
+test('a rejected bingo leaves the next completed card eligible', () => {
+  const drawn = [...all(A), ...all(B)];
+  const reviews = [{ kind: 'bingos', draw: 9, held: false }];
+  assert.equal(news(drawn, { reviews }).bingos, 'B');
 });
 
 test('a súper bingo needs the limit on and the bingo within it', () => {

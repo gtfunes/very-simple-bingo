@@ -18,13 +18,11 @@ function isSuperBingo(ballsOut, limit) {
   return ballsOut <= limit;
 }
 
-// What the last ball of `drawn` won: the cards that just got a line or a bingo, and whether the bingo
-// is a súper bingo. With `lineCalls` on 'first', a line is news only until some card has one. Worked
-// out from the balls, not saved, so it holds after a reload, in another tab and after «Deshacer».
-function ballNews(cards, drawn, { lineCalls, superBingo }) {
+// A first-line prize is taken once the caller confirms that a player holds a qualifying card.
+function ballNews(cards, drawn, { lineCalls, superBingo, reviews = [] }) {
   const before = cardResults(cards, new Set(drawn.slice(0, -1)));
   const after = cardResults(cards, new Set(drawn));
-  const lineTaken = before.lines.length + before.bingos.length > 0;
+  const lineTaken = reviews.some((review) => review.kind === 'lines' && review.held && review.draw < drawn.length);
   const bingos = after.bingos.filter((card) => !before.bingos.includes(card));
   return {
     lines: lineCalls === 'first' && lineTaken ? [] : after.lines.filter((card) => !before.lines.includes(card)),
